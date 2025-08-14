@@ -161,35 +161,43 @@ func readEntry(r io.Reader) (Entry, error) {
 
 func processEntries(entries []Entry, domain string) {
 	queue := make(chan Entry, len(entries))
+	var wg sync.WaitGroup
 	var lock sync.Mutex
-	threadCount := 10
-	stopMe := false
+	numWorkers := 10
 
 	for _, entry := range entries {
-
 		entryName := strings.TrimSpace(entry.Name)
 		if isValidName(entryName) {
 			queue <- Entry{SHA1: entry.SHA1, Name: entryName}
-			lock.Lock()
-			fmt.Printf("[+] %s\n", entryName)
-			fmt.Println("queue len:", len(queue))
-
-			sha1Hex := hex.EncodeToString(entry.SHA1[:])
-			content := getGitObject(domain, sha1Hex)
-
-			if content != nil {
-				fmt.Printf("SHA1: %s\n", sha1Hex)
-				fmt.Printf("Content: %s\n", string(content))
-				fmt.Println("---")
-			}
-
-			lock.Unlock()
 		}
 	}
 
 	close(queue)
-	fmt.Println("Thread count:", threadCount)
-	fmt.Println("STOP_ME:", stopMe)
+
+	for i := 0; i < numWorkers; i++ {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+
+			for entry := range queue {
+				sha1Hex := hex.EncodeToString(entry.SHA1[:])
+				content := getGitObject(domain, sha1Hex)
+
+				lock.Lock()
+				fmt.Printf("[Worker %d] %s\n", workerID, entry.Name)
+				fmt.Printf("SHA1: %s\n", sha1Hex)
+				if content != nil {
+					fmt.Printf("Content: %s\n", string(content))
+				}
+				fmt.Println("---")
+				lock.Unlock()
+
+			}
+		}(i)
+	}
+
+	wg.Wait()
+	fmt.Println("Done processing entries")
 }
 
 func getGitObject(domain, sha1 string) []byte {
