@@ -1,8 +1,8 @@
 package main
 
 import (
+	"bytes"
 	"compress/zlib"
-	"crypto/sha1"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -24,11 +24,6 @@ func main() {
 
 	domain := "http://localhost:3000/.git"
 
-	h := sha1.New()
-	io.WriteString(h, "His money is twice tainted:")
-	io.WriteString(h, " 'taint yours and 'taint mine.")
-	fmt.Printf("testing % x", h.Sum(nil))
-
 	parseDomain := parseURLDomain(domain)
 
 	data := getRequest(domain + "/index")
@@ -37,6 +32,7 @@ func main() {
 		os.WriteFile("index", data, 0755)
 	}
 
+	// folder of project
 	if _, err := os.Stat(parseDomain); os.IsNotExist(err) {
 		fmt.Println("creating dir" + parseDomain)
 		os.Mkdir(parseDomain, 0755)
@@ -46,14 +42,14 @@ func main() {
 	fmt.Println("abs_path: " + abs_path)
 	entries := parseIndex("index")
 
-	processEntries(entries, domain)
+	processEntries(entries, domain, parseDomain)
 
 }
 
 func parseURLDomain(domain string) string {
 	domainParts := strings.Split(domain, "/")
 	if len(domainParts) < 3 {
-		return ""
+		return "output"
 	}
 	return strings.Replace(domainParts[2], ":", "_", 1)
 }
@@ -233,7 +229,7 @@ func readEntry(r io.Reader) (Entry, error) {
 // Side effects:
 //   - Prints progress and content of each object.
 //   - Calls getGitObject (assumed to be defined elsewhere).
-func processEntries(entries []Entry, domain string) {
+func processEntries(entries []Entry, domain string, parseDomain string) {
 	queue := make(chan Entry, len(entries))
 	var wg sync.WaitGroup
 	var lock sync.Mutex
@@ -259,10 +255,13 @@ func processEntries(entries []Entry, domain string) {
 
 				lock.Lock()
 
-				fmt.Printf("[Worker %d] %s\n", workerID, entry.Name)
-				fmt.Printf("SHA1: %s\n", sha1Hex)
+				//fmt.Printf("[Worker %d] %s\n", workerID, entry.Name)
+				//fmt.Printf("SHA1: %s\n", sha1Hex)
 				if content != nil {
-					fmt.Printf("Content: %s\n", string(content))
+					//fmt.Printf("Content: %s\n", string(content))
+
+					writeContent(parseDomain, entry.Name, content)
+
 				}
 				lock.Unlock()
 
@@ -272,6 +271,30 @@ func processEntries(entries []Entry, domain string) {
 
 	wg.Wait()
 	fmt.Println("Done processing entries")
+}
+
+func writeContent(rootDir string, nameFile string, content []byte) error {
+	// Construct full directory path and file path using safe path joining
+	filePath := filepath.Join(rootDir, nameFile)
+	fileDir := filepath.Dir(filePath)
+
+	// Ensure the parent directory exists
+	if _, err := os.Stat(fileDir); err != nil {
+		if os.IsNotExist(err) {
+			if err := os.MkdirAll(fileDir, 0755); err != nil {
+				return fmt.Errorf("failed to create directory %s: %w", fileDir, err)
+			}
+		} else {
+			return fmt.Errorf("error checking directory %s: %w", fileDir, err)
+		}
+	}
+
+	// Write the file
+	if err := os.WriteFile(filePath, content, 0644); err != nil {
+		return fmt.Errorf("failed to write file %s: %w", filePath, err)
+	}
+
+	return nil
 }
 
 func getGitObject(domain, sha1 string) []byte {
@@ -301,11 +324,20 @@ func getGitObject(domain, sha1 string) []byte {
 
 	defer zlibReader.Close()
 
-	content, err := io.ReadAll(zlibReader)
+	rawData, err := io.ReadAll(zlibReader)
 	if err != nil {
 		fmt.Printf("Error reading decompressed content for %s: %v\n", sha1, err)
 		return nil
 	}
 
-	return content
+	return cleanGitObject(rawData)
+}
+
+func cleanGitObject(data []byte) []byte {
+	nullIndex := bytes.IndexByte(data, 0)
+	if nullIndex == -1 {
+		fmt.Println("Warning: No null byte found in Git object")
+		return data
+	}
+	return data[nullIndex+1:]
 }
