@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/alexflint/go-arg"
 )
 
 // GoDumpster represents a tool to dump a Git repository from a web server.
@@ -30,15 +32,27 @@ type Entry struct {
 }
 
 // NewGoDumpster creates a new GoDumpster instance.
-func NewGoDumpster(gitURL string, workers int) *GoDumpster {
-	domain := parseURLDomain(gitURL)
-	if domain == "" {
-		log.Fatal("invalid URL: cannot extract domain")
+func NewGoDumpster(gitURL string, workers int, outputDir string) *GoDumpster {
+
+	// Determine project directory
+	projectDir := outputDir
+	if projectDir == "" || projectDir == "." {
+		domain := parseURLDomain(gitURL)
+		if domain == "" {
+			return nil
+		}
+		projectDir = domain
+	}
+
+	url := gitURL
+
+	if !strings.Contains(url, ".git") {
+		url = strings.TrimSuffix(url, "/") + "/" + ".git"
 	}
 
 	return &GoDumpster{
-		BaseURL:     strings.TrimSuffix(gitURL, "/"),
-		ProjectDir:  domain,
+		BaseURL:     strings.TrimSuffix(url, "/"),
+		ProjectDir:  projectDir,
 		WorkerCount: workers,
 	}
 }
@@ -73,6 +87,7 @@ func (g *GoDumpster) Run() {
 
 // getRequest fetches data from a URL.
 func (g *GoDumpster) getRequest(url string) []byte {
+	fmt.Printf("[+] Fetching %s\n", url)
 	resp, err := http.Get(url)
 	if err != nil {
 		log.Fatalf("HTTP request failed: %v", err)
@@ -263,24 +278,26 @@ func (g *GoDumpster) processEntries(entries []Entry) {
 		go func(workerID int) {
 			defer wg.Done()
 			for entry := range queue {
-				sha1Hex := hex.EncodeToString(entry.SHA1[:])
-				content := g.getGitObject(sha1Hex)
-				if content != nil {
-					mu.Lock()
-					fmt.Printf("[Worker %d] Writing %s\n", workerID, entry.Name)
-					mu.Unlock()
-
-					if err := g.writeContent(entry.Name, content); err != nil {
-						mu.Lock()
-						fmt.Printf("[-] Failed to write %s: %v\n", entry.Name, err)
-						mu.Unlock()
-					}
-				}
+				g.processEntry(entry)
+				mu.Lock()
+				fmt.Printf("[Worker %d] Writing %s\n", workerID, entry.Name)
+				mu.Unlock()
 			}
 		}(i)
 	}
 
 	wg.Wait()
+}
+
+func (g *GoDumpster) processEntry(entry Entry) {
+	sha1Hex := hex.EncodeToString(entry.SHA1[:])
+	content := g.getGitObject(sha1Hex)
+
+	if content != nil {
+		if err := g.writeContent(entry.Name, content); err != nil {
+			fmt.Printf("[-] Failed to write %s: %v\n", entry.Name, err)
+		}
+	}
 }
 
 // getGitObject downloads and decompresses a Git object by SHA1.
@@ -349,8 +366,16 @@ func parseURLDomain(rawURL string) string {
 	return strings.ReplaceAll(parts[0], ":", "_")
 }
 
+var args struct {
+	Url       string `arg:"-u,--url"`
+	OutputDir string `arg:"-o, --output-dir" default:"."`
+	workers   int    `default:"10"`
+}
+
 func main() {
-	url := "http://localhost:3000/.git"
-	dumper := NewGoDumpster(url, 10) // 10 workers
+	arg.MustParse(&args)
+	fmt.Printf("[+] URL: %s\n", args.Url)
+	fmt.Printf("[+] Output directory: %s\n", args.OutputDir)
+	dumper := NewGoDumpster(args.Url, 10, args.OutputDir) // 10 workers
 	dumper.Run()
 }
